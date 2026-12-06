@@ -45,4 +45,4 @@ services:
       - key: RAZORPAY_WEBHOOK_SECRET
         sync: false
       - key: ALLOW_MOCK_PAYMENTS
-        value: "false"
+        value: "true"

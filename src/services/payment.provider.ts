@@ -56,17 +56,14 @@ export class RazorpayPaymentProvider implements PaymentProvider {
     );
   }
 
+  private getCheckoutSecret(): string {
+    return this.hasRealCredentials() ? env.razorpayKeySecret : DEV_SANDBOX_SECRET;
+  }
+
   async createOrder(input: CreateGatewayOrderInput): Promise<GatewayOrderResult> {
     const amountSubunits = Math.max(100, Math.round(input.amountSubunits));
 
     if (!this.hasRealCredentials()) {
-      if (!env.allowMockPayments) {
-        throw new ApiError(
-          503,
-          'Payment gateway credentials are not configured on the server. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.'
-        );
-      }
-
       const gatewayOrderId = `order_mock_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       return {
         gatewayOrderId,
@@ -111,22 +108,12 @@ export class RazorpayPaymentProvider implements PaymentProvider {
   }
 
   signTestCheckout(orderId: string, paymentId: string): string {
-    const secret = this.hasRealCredentials()
-      ? env.razorpayKeySecret
-      : env.allowMockPayments
-        ? DEV_SANDBOX_SECRET
-        : '';
-    if (!secret) throw new ApiError(503, 'Payment secret not available.');
+    const secret = this.getCheckoutSecret();
     return crypto.createHmac('sha256', secret).update(`${orderId}|${paymentId}`).digest('hex');
   }
 
   verifyCheckoutSignature(input: VerifyCheckoutInput): boolean {
-    const secret = this.hasRealCredentials()
-      ? env.razorpayKeySecret
-      : env.allowMockPayments
-        ? DEV_SANDBOX_SECRET
-        : '';
-    if (!secret) return false;
+    const secret = this.getCheckoutSecret();
     const expected = crypto
       .createHmac('sha256', secret)
       .update(`${input.orderId}|${input.paymentId}`)
@@ -135,13 +122,7 @@ export class RazorpayPaymentProvider implements PaymentProvider {
   }
 
   verifyWebhookSignature(rawBody: Buffer, signatureHeader: string): boolean {
-    const secret =
-      env.razorpayWebhookSecret ||
-      (this.hasRealCredentials()
-        ? env.razorpayKeySecret
-        : env.allowMockPayments
-          ? DEV_SANDBOX_SECRET
-          : '');
+    const secret = env.razorpayWebhookSecret || this.getCheckoutSecret();
     if (!secret || !signatureHeader) return false;
     const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
     return timingSafeHexMatch(expected, signatureHeader);

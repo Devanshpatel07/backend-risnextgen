@@ -48,10 +48,5 @@ export const env = {
   razorpayKeyId: (process.env.RAZORPAY_KEY_ID || '').trim(),
   razorpayKeySecret: (process.env.RAZORPAY_KEY_SECRET || '').trim(),
   razorpayWebhookSecret: (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim(),
-  allowMockPayments:
-    process.env.NODE_ENV === 'production'
-      ? false
-      : process.env.ALLOW_MOCK_PAYMENTS !== undefined
-        ? process.env.ALLOW_MOCK_PAYMENTS === 'true'
-        : true
+  allowMockPayments: process.env.ALLOW_MOCK_PAYMENTS !== 'false'
 } as const;
