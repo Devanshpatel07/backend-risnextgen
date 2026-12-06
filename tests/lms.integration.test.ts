@@ -549,6 +549,21 @@ describe('RIS NextGen LMS Backend Integration Suite', () => {
     });
     assert.equal(badYt.status, 400);
 
+    // Accept Studio, mobile query-param, and nocookie iframe YouTube inputs
+    for (const sampleUrl of [
+      'https://studio.youtube.com/video/dQw4w9WgXcQ/edit',
+      'https://m.youtube.com/watch?si=share123&v=dQw4w9WgXcQ&t=10s',
+      '<iframe src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0"></iframe>'
+    ]) {
+      const studioYt = await adminAgent.post(`/api/admin/courses/${courseId}/videos`).send({
+        title: 'YouTube Variant Check',
+        sourceType: 'youtube',
+        youtubeUrl: sampleUrl
+      });
+      assert.equal(studioYt.status, 201);
+      await adminAgent.delete(`/api/admin/courses/${courseId}/videos/${studioYt.body.videoAsset._id}`);
+    }
+
     // Valid YouTube link attached to new lesson -> hidden publicly, authorized for enrolled student
     const modCreate = await adminAgent.post(`/api/admin/courses/${courseId}/modules`).send({
       title: 'Workspace Verified Module'
