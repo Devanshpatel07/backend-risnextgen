@@ -342,9 +342,14 @@ describe('RIS NextGen LMS Backend Integration Suite', () => {
     assert.equal(tokRes.status, 200);
     const streamRes = await request(app)
       .get(tokRes.body.playbackUrl)
+      .set(
+        'Referer',
+        'https://frontend-risnextgen.vercel.app/learn/courses/cybersecurity-ethical-hacking-cloud-defense-fellowship'
+      )
       .set('Range', 'bytes=0-15');
     assert.equal(streamRes.status, 206);
     assert.equal(streamRes.headers['accept-ranges'], 'bytes');
+    assert.equal(streamRes.headers['cross-origin-resource-policy'], 'cross-origin');
 
     const pdfRes = await studentAgent.get(`/api/lessons/${lessonId}/resource/0`);
     assert.equal(pdfRes.status, 200);
@@ -586,6 +591,20 @@ describe('RIS NextGen LMS Backend Integration Suite', () => {
     assert.equal(okYt.body.sourceType, 'youtube');
     assert.equal(okYt.body.youtubeVideoId, 'dQw4w9WgXcQ');
 
+    // Creating a video via external URL that is a YouTube link auto-promotes to YouTube playback
+    const ytAutoRes = await adminAgent.post(`/api/admin/courses/${courseId}/videos`).send({
+      title: 'YouTube URL Pasted in External Mode',
+      sourceType: 'external',
+      privateSourceUrl: 'https://www.youtube.com/watch?v=inWWhr5tnEA',
+      lesson: ytLessonId
+    });
+    assert.equal(ytAutoRes.status, 201);
+    assert.equal(ytAutoRes.body.videoAsset.sourceType, 'youtube');
+    const okYtAuto = await studentAgent.post(`/api/lessons/${ytLessonId}/playback-token`);
+    assert.equal(okYtAuto.status, 200);
+    assert.equal(okYtAuto.body.sourceType, 'youtube');
+    assert.equal(okYtAuto.body.youtubeVideoId, 'inWWhr5tnEA');
+
     // Creating a Batch in Course Workspace syncs to public Course batches
     const batchCreate = await adminAgent.post(`/api/admin/courses/${courseId}/batches`).send({
       label: 'Batch Test 99',
@@ -599,6 +618,7 @@ describe('RIS NextGen LMS Backend Integration Suite', () => {
     assert.ok(batchInDb);
 
     // Cleanup created test lesson/module/video/batch
+    await adminAgent.delete(`/api/admin/courses/${courseId}/videos/${ytAutoRes.body.videoAsset._id}`);
     await adminAgent.delete(`/api/admin/courses/${courseId}/videos/${ytCreate.body.videoAsset._id}`);
     await adminAgent.delete(`/api/admin/courses/${courseId}/modules/${modCreate.body.module._id}`);
     await adminAgent.delete(`/api/admin/courses/${courseId}/batches/${batchCreate.body.batch._id}`);

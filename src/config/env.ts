@@ -11,11 +11,17 @@ dotenv.config({ path: path.resolve(__dirname, '../../../server/.env') });
 dotenv.config();
 
 const parseOrigins = (raw: string | undefined): string[] => {
-  if (!raw) return ['http://localhost:3000', 'https://ris-next-gen.vercel.app'];
-  return raw
+  const defaults = [
+    'http://localhost:3000',
+    'https://frontend-risnextgen.vercel.app',
+    'https://ris-next-gen.vercel.app'
+  ];
+  if (!raw) return defaults;
+  const parsed = raw
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
+  return Array.from(new Set([...parsed, ...defaults]));
 };
 
 export const env = {

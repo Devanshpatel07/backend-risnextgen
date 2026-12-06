@@ -55,7 +55,13 @@ const videoAssetSchema = new Schema<IVideoAsset>(
     watermarkEnabled: { type: Boolean, default: true },
     allowedDomains: {
       type: [String],
-      default: ['localhost', 'ris-next-gen.vercel.app', 'risnextgen.com']
+      default: [
+        'localhost',
+        '127.0.0.1',
+        'frontend-risnextgen.vercel.app',
+        'ris-next-gen.vercel.app',
+        'risnextgen.com'
+      ]
     },
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     isActive: { type: Boolean, default: true, index: true }

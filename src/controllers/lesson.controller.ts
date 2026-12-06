@@ -225,16 +225,16 @@ export const LessonController = {
     const watermarkText = `${req.user!.email} • ${req.user!.studentCode || req.user!.role}`;
     const resumePositionSeconds = progress?.lastPositionSeconds || 0;
 
-    if (videoAsset.sourceType === 'youtube' || videoAsset.youtubeVideoId) {
-      const ytId =
-        videoAsset.youtubeVideoId || extractYouTubeVideoId(videoAsset.privateSourceUrl || '');
-      if (!ytId) {
+    const detectedYtId =
+      videoAsset.youtubeVideoId || extractYouTubeVideoId(videoAsset.privateSourceUrl || '');
+    if (videoAsset.sourceType === 'youtube' || detectedYtId) {
+      if (!detectedYtId) {
         throw new ApiError(404, 'Invalid YouTube video configuration for this lesson.');
       }
       res.json({
         success: true,
         sourceType: 'youtube',
-        youtubeVideoId: ytId,
+        youtubeVideoId: detectedYtId,
         durationSeconds: videoAsset.durationSeconds || lesson.durationSeconds || 0,
         resumePositionSeconds,
         watermarkText
@@ -280,12 +280,24 @@ export const LessonController = {
       throw new ApiError(404, 'Video asset unavailable.');
     }
 
-    // Domain validation when Origin/Referer header is present
-    const origin = String(req.headers.origin || req.headers.referer || '');
-    if (origin && asset.allowedDomains && asset.allowedDomains.length > 0) {
-      const hostMatch = asset.allowedDomains.some(
-        (d) => origin.includes(d) || env.allowedOrigins.some((ao) => origin.startsWith(ao))
-      );
+    // Domain validation when Origin/Referer header is present (supports Vercel previews & custom frontend origins)
+    const originHeader = String(req.headers.origin || req.headers.referer || '');
+    if (originHeader && asset.allowedDomains && asset.allowedDomains.length > 0) {
+      let requestHost = '';
+      try {
+        requestHost = new URL(originHeader).hostname.toLowerCase();
+      } catch {
+        requestHost = '';
+      }
+
+      const hostMatch =
+        requestHost.endsWith('.vercel.app') ||
+        requestHost === 'localhost' ||
+        requestHost === '127.0.0.1' ||
+        asset.allowedDomains.some((d) => originHeader.includes(d) || requestHost.endsWith(d)) ||
+        env.allowedOrigins.some((ao) => originHeader.startsWith(ao)) ||
+        (env.frontendUrl && originHeader.startsWith(env.frontendUrl));
+
       if (!hostMatch && env.isProd) {
         throw new ApiError(403, 'Domain playback restriction prevented video load.');
       }
@@ -294,6 +306,8 @@ export const LessonController = {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Content-Disposition', 'inline');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
 
     // Check local media file first with Range header support
     if (asset.storageKey) {
@@ -327,19 +341,33 @@ export const LessonController = {
     }
 
     if (!asset.privateSourceUrl || asset.privateSourceUrl.startsWith('local://')) {
-      throw new ApiError(404, 'Recorded video file not found on storage.');
+      throw new ApiError(
+        404,
+        'Uploaded video file is unavailable on server storage. Re-upload or link a YouTube/CDN URL.'
+      );
     }
 
     // Stream remote signed or private media via backend pipe so permanent source URL stays hidden
     const signedUrl = StorageService.signProviderStream(asset.privateSourceUrl);
-    const upstreamHeaders: Record<string, string> = {};
+    const upstreamHeaders: Record<string, string> = {
+      'User-Agent': 'Mozilla/5.0 (compatible; RISNextGenLMS/2.0)',
+      Accept: 'video/*,application/octet-stream,*/*'
+    };
     if (req.headers.range) {
-      upstreamHeaders['Range'] = req.headers.range;
+      const match = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range).trim());
+      if (match) {
+        const start = parseInt(match[1], 10) || 0;
+        // Bound open-ended range requests to 2MB chunks so serverless/proxy hops never time out
+        const end = match[2] ? parseInt(match[2], 10) : start + 2 * 1024 * 1024 - 1;
+        upstreamHeaders['Range'] = `bytes=${start}-${end}`;
+      } else {
+        upstreamHeaders['Range'] = String(req.headers.range);
+      }
     }
 
     let upstream: globalThis.Response;
     try {
-      upstream = await fetch(signedUrl, { headers: upstreamHeaders });
+      upstream = await fetch(signedUrl, { headers: upstreamHeaders, redirect: 'follow' });
     } catch {
       throw new ApiError(502, 'Unable to reach remote video media server.');
     }
@@ -352,6 +380,9 @@ export const LessonController = {
       const val = upstream.headers.get(h);
       if (val) res.setHeader(h, val);
     });
+    if (!upstream.headers.get('accept-ranges')) {
+      res.setHeader('Accept-Ranges', 'bytes');
+    }
 
     if (upstream.body) {
       const reader = upstream.body.getReader();

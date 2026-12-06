@@ -274,21 +274,27 @@ export const AdminCourseController = {
       .lean();
     const order = req.body.order || (maxLesson ? maxLesson.order + 1 : 1);
 
-    const lesson = await LessonModel.create({
+    const lessonPayload = {
       ...req.body,
       course: courseId,
       module: mod._id,
-      order
-    });
+      order,
+      ...(req.body.videoAsset ? { lessonType: 'recorded' } : {})
+    };
+    const lesson = await LessonModel.create(lessonPayload);
     await recountCourseStructure(courseId);
     res.status(201).json({ success: true, lesson });
   }),
 
   updateLesson: asyncHandler(async (req: Request, res: Response) => {
     const { courseId, lessonId } = req.params;
+    const lessonUpdate = {
+      ...req.body,
+      ...(req.body.videoAsset ? { lessonType: 'recorded' } : {})
+    };
     const lesson = await LessonModel.findOneAndUpdate(
       { _id: lessonId, course: courseId },
-      { $set: req.body },
+      { $set: lessonUpdate },
       { new: true }
     );
     if (!lesson) throw new ApiError(404, 'Lesson not found in this course.');
@@ -352,15 +358,21 @@ export const AdminCourseController = {
     await assertCourseExists(courseId);
 
     const { sourceType, youtubeUrl, storageKey, privateSourceUrl, lesson: lessonId } = req.body;
-    let resolvedType = sourceType || (storageKey ? 'upload' : 'external');
+    const detectedYtFromExternal =
+      sourceType !== 'upload' && !storageKey
+        ? extractYouTubeVideoId(youtubeUrl || privateSourceUrl || '')
+        : null;
+    let resolvedType = detectedYtFromExternal
+      ? 'youtube'
+      : sourceType || (storageKey ? 'upload' : 'external');
     let youtubeVideoId: string | undefined;
     let finalPrivateUrl = privateSourceUrl?.trim();
 
     if (resolvedType === 'youtube') {
-      const id = extractYouTubeVideoId(youtubeUrl || privateSourceUrl || '');
+      const id = detectedYtFromExternal || extractYouTubeVideoId(youtubeUrl || privateSourceUrl || '');
       if (!id) throw new ApiError(400, 'Invalid YouTube URL.');
       youtubeVideoId = id;
-      finalPrivateUrl = `https://www.youtube-nocookie.com/embed/${id}`;
+      finalPrivateUrl = `https://www.youtube.com/embed/${id}`;
     } else if (resolvedType === 'upload' && storageKey) {
       finalPrivateUrl = finalPrivateUrl || `local://${storageKey}`;
     } else if (!finalPrivateUrl && !storageKey) {
@@ -392,13 +404,19 @@ export const AdminCourseController = {
     const { courseId, videoId } = req.params;
     const update: Record<string, unknown> = { ...req.body };
 
-    if (req.body.sourceType === 'youtube' || req.body.youtubeUrl) {
-      const id = extractYouTubeVideoId(req.body.youtubeUrl || req.body.privateSourceUrl || '');
+    const detectedYtOnUpdate =
+      req.body.sourceType !== 'upload' && !req.body.storageKey
+        ? extractYouTubeVideoId(req.body.youtubeUrl || req.body.privateSourceUrl || '')
+        : null;
+    if (req.body.sourceType === 'youtube' || req.body.youtubeUrl || detectedYtOnUpdate) {
+      const id =
+        detectedYtOnUpdate ||
+        extractYouTubeVideoId(req.body.youtubeUrl || req.body.privateSourceUrl || '');
       if (!id) throw new ApiError(400, 'Invalid YouTube URL.');
       update.sourceType = 'youtube';
       update.provider = 'youtube';
       update.youtubeVideoId = id;
-      update.privateSourceUrl = `https://www.youtube-nocookie.com/embed/${id}`;
+      update.privateSourceUrl = `https://www.youtube.com/embed/${id}`;
     } else if (req.body.storageKey) {
       update.sourceType = 'upload';
       update.provider = 'local_stream';

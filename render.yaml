@@ -13,9 +13,9 @@ services:
       - key: MONGODB_URI
         sync: false
       - key: FRONTEND_URL
-        value: https://ris-next-gen.vercel.app
+        value: https://frontend-risnextgen.vercel.app
       - key: ALLOWED_ORIGINS
-        value: https://ris-next-gen.vercel.app
+        value: https://frontend-risnextgen.vercel.app,https://ris-next-gen.vercel.app
       - key: JWT_ACCESS_SECRET
         generateValue: true
       - key: JWT_REFRESH_SECRET
