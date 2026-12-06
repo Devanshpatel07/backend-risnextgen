@@ -146,7 +146,7 @@ export async function assertDeliverableEmail(
   const isTestEnv =
     env.nodeEnv === 'test' ||
     process.env.NODE_ENV === 'test' ||
-    process.argv.some((arg) => arg.includes('.test.')) ||
+    process.argv.some((arg: string) => arg.includes('.test.')) ||
     options.skipLiveDnsInTest;
   if (isTestEnv && (domain === 'example.com' || domain === 'example.org')) {
     return {
@@ -165,7 +165,7 @@ export async function assertDeliverableEmail(
         `Email domain "${domain}" cannot receive emails (no active mail server MX record). Please enter a valid Gmail or active email address.`
       );
     }
-    const isGoogleMail = records.some((r) => {
+    const isGoogleMail = records.some((r: { exchange?: string }) => {
       const ex = (r.exchange || '').toLowerCase();
       return ex.includes('google.com') || ex.includes('googlemail.com');
     });
