@@ -1,0 +1,240 @@
+import nodemailer from 'nodemailer';
+import { env } from '../config/env.js';
+import { escapeHtml } from '../utils/escapeHtml.js';
+
+let cachedTransporter: nodemailer.Transporter | null = null;
+
+function getTransporter(): nodemailer.Transporter | null {
+  if (!env.smtpUser || !env.smtpPass || env.nodeEnv === 'test' || process.env.NODE_TEST_CONTEXT) {
+    return null;
+  }
+  if (!cachedTransporter) {
+    const isDirectSsl = env.smtpSecure && env.smtpPort === 465;
+    cachedTransporter = nodemailer.createTransport({
+      host: env.smtpHost,
+      port: env.smtpPort,
+      secure: isDirectSsl,
+      auth: {
+        user: env.smtpUser,
+        pass: env.smtpPass
+      },
+      tls: {
+        rejectUnauthorized: false
+      }
+    });
+  }
+  return cachedTransporter;
+}
+
+async function sendSafeMail(mail: nodemailer.SendMailOptions): Promise<boolean> {
+  const transporter = getTransporter();
+  if (!transporter) {
+    return false;
+  }
+  try {
+    await transporter.sendMail(mail);
+    return true;
+  } catch (err) {
+    console.warn('[MAIL WARN]', (err as Error).message);
+    return false;
+  }
+}
+
+export const EmailService = {
+  async verifyConnection(): Promise<void> {
+    const transporter = getTransporter();
+    if (!transporter) return;
+    try {
+      await transporter.verify();
+      console.log(`[SMTP] Ready as ${env.smtpUser}`);
+    } catch (err) {
+      console.warn(`[SMTP] Verification failed: ${(err as Error).message}`);
+    }
+  },
+
+  async sendVerificationEmail(to: string, fullName: string, verifyUrl: string) {
+    return sendSafeMail({
+      from: `"RIS NextGen Admissions" <${env.smtpUser}>`,
+      to,
+      subject: 'Verify your RIS NextGen LMS account',
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 24px; border: 1px solid #d8e8f8; border-radius: 16px;">
+          <h2 style="color: #0B3A8C; margin-top: 0;">Verify Your Email Address</h2>
+          <p style="color: #0A1A33;">Hello <strong>${escapeHtml(fullName)}</strong>,</p>
+          <p style="color: #5B6B82; line-height: 1.6;">Welcome to RIS NextGen! Click the button below to verify your email and activate full LMS access:</p>
+          <p style="margin: 24px 0;">
+            <a href="${escapeHtml(verifyUrl)}" style="background: #0B3A8C; color: #ffffff; padding: 12px 24px; border-radius: 10px; text-decoration: none; font-weight: bold;">
+              Verify Email Account
+            </a>
+          </p>
+          <p style="color: #5B6B82; font-size: 12px;">Our Location: Remote / Online &bull; Work Model: 100% Remote &bull; Training Mode: Online</p>
+        </div>
+      `
+    });
+  },
+
+  async sendPasswordResetEmail(to: string, fullName: string, resetUrl: string) {
+    return sendSafeMail({
+      from: `"RIS NextGen Security" <${env.smtpUser}>`,
+      to,
+      subject: 'Reset your RIS NextGen password',
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 24px; border: 1px solid #d8e8f8; border-radius: 16px;">
+          <h2 style="color: #0B3A8C; margin-top: 0;">Password Reset Request</h2>
+          <p style="color: #0A1A33;">Hi <strong>${escapeHtml(fullName)}</strong>,</p>
+          <p style="color: #5B6B82; line-height: 1.6;">We received a request to reset your LMS account password. This link expires in 30 minutes.</p>
+          <p style="margin: 24px 0;">
+            <a href="${escapeHtml(resetUrl)}" style="background: #1565C0; color: #ffffff; padding: 12px 24px; border-radius: 10px; text-decoration: none; font-weight: bold;">
+              Reset Password
+            </a>
+          </p>
+          <p style="color: #5B6B82; font-size: 12px;">If you did not request this, you can safely ignore this message.</p>
+        </div>
+      `
+    });
+  },
+
+  async sendAdminMfaCode(to: string, fullName: string, code: string) {
+    return sendSafeMail({
+      from: `"RIS NextGen Admin Security" <${env.smtpUser}>`,
+      to,
+      subject: `Admin Login Verification Code: ${code}`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 520px; padding: 24px; border: 1px solid #d8e8f8; border-radius: 16px;">
+          <h2 style="color: #0B3A8C; margin-top: 0;">Admin Multi-Factor Verification</h2>
+          <p>Hi ${escapeHtml(fullName)}, enter the verification code below to finish signing in to the RIS NextGen Admin Console:</p>
+          <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #0B3A8C; background: #EAF5FF; padding: 16px; border-radius: 12px; text-align: center;">
+            ${escapeHtml(code)}
+          </div>
+          <p style="color: #5B6B82; font-size: 12px; margin-top: 16px;">Code expires in 10 minutes.</p>
+        </div>
+      `
+    });
+  },
+
+  async sendReservationEmails(payload: {
+    reservationId: string;
+    fullName: string;
+    email: string;
+    phone: string;
+    courseTitle: string;
+    batchLabel: string;
+    batchDate: string;
+    paymentOption: string;
+    fee: number;
+  }) {
+    const adminMail: nodemailer.SendMailOptions = {
+      from: `"RIS NextGen Portal" <${env.smtpUser}>`,
+      to: env.adminEmail,
+      replyTo: payload.email,
+      subject: `[New Seat Reservation] ${payload.fullName} — ${payload.courseTitle}`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 20px; border: 1px solid #d8e8f8; border-radius: 12px;">
+          <h2 style="color: #0B3A8C; margin-top: 0;">New Cohort Seat Reservation</h2>
+          <p><strong>Reservation ID:</strong> ${escapeHtml(payload.reservationId)}</p>
+          <p><strong>Student:</strong> ${escapeHtml(payload.fullName)} (${escapeHtml(payload.email)}, ${escapeHtml(payload.phone)})</p>
+          <p><strong>Program:</strong> ${escapeHtml(payload.courseTitle)}</p>
+          <p><strong>Selected Batch:</strong> ${escapeHtml(payload.batchLabel)}: ${escapeHtml(payload.batchDate)}</p>
+          <p><strong>Payment Mode:</strong> ${payload.paymentOption === 'emi' ? 'Zero-Cost EMI' : 'One-Time Payment'}</p>
+          <p><strong>Fee:</strong> ₹${Number(payload.fee || 0).toLocaleString('en-IN')}</p>
+        </div>
+      `
+    };
+
+    const studentMail: nodemailer.SendMailOptions = {
+      from: `"RIS NextGen Admissions" <${env.smtpUser}>`,
+      to: payload.email,
+      subject: `Seat Reserved: Welcome to ${payload.courseTitle}!`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 24px; border: 1px solid #d8e8f8; border-radius: 16px;">
+          <h2 style="color: #0B3A8C; margin-top: 0;">Seat Reserved Successfully!</h2>
+          <p>Dear <strong>${escapeHtml(payload.fullName)}</strong>,</p>
+          <p>Your reservation ID is <strong>${escapeHtml(payload.reservationId)}</strong> for <strong>${escapeHtml(payload.courseTitle)}</strong> (${escapeHtml(payload.batchLabel)}: ${escapeHtml(payload.batchDate)}).</p>
+          <p>Live Classes: <strong>6:00 PM IST (100% Online)</strong></p>
+          <p style="font-size: 12px; color: #5B6B82;">RIS NextGen &bull; Remote / Online &bull; Work Model: 100% Remote</p>
+        </div>
+      `
+    };
+
+    return Promise.all([sendSafeMail(adminMail), sendSafeMail(studentMail)]);
+  },
+
+  async sendPaymentReceiptEmail(payload: {
+    receiptCode: string;
+    paymentId?: string;
+    fullName: string;
+    email: string;
+    phone: string;
+    courseTitle: string;
+    batchLabel: string;
+    batchDate: string;
+    paymentMode: string;
+    amount: number;
+    currency?: string;
+  }) {
+    const currencyCode = (payload.currency || 'INR').toUpperCase();
+    const formattedAmount = `${Number(payload.amount || 0).toLocaleString('en-US')} ${currencyCode}`;
+    const studentMail: nodemailer.SendMailOptions = {
+      from: `"RIS NextGen Admissions" <${env.smtpUser}>`,
+      to: payload.email,
+      subject: `Payment Receipt & Enrollment Confirmed: ${payload.courseTitle}`,
+      html: `
+        <div style="font-family: Inter, Arial, sans-serif; max-width: 600px; padding: 24px; border: 1px solid #d8e8f8; border-radius: 12px;">
+          <h2 style="color: #0B3A8C; margin-top: 0;">Payment & Enrollment Receipt</h2>
+          <p>Dear <strong>${escapeHtml(payload.fullName)}</strong>,</p>
+          <p>Thank you for your payment. Your enrollment in <strong>${escapeHtml(payload.courseTitle)}</strong> is now active in the Student LMS.</p>
+          <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px;">
+            <tr><td style="padding: 6px 0; color: #5B6B82;">Receipt Number</td><td style="font-weight: bold;">${escapeHtml(payload.receiptCode)}</td></tr>
+            ${payload.paymentId ? `<tr><td style="padding: 6px 0; color: #5B6B82;">Gateway Payment ID</td><td style="font-family: monospace;">${escapeHtml(payload.paymentId)}</td></tr>` : ''}
+            <tr><td style="padding: 6px 0; color: #5B6B82;">Batch</td><td>${escapeHtml(payload.batchLabel)}: ${escapeHtml(payload.batchDate)}</td></tr>
+            <tr><td style="padding: 6px 0; color: #5B6B82;">Amount Paid</td><td style="font-weight: bold; color: #0B3A8C;">${escapeHtml(formattedAmount)}</td></tr>
+          </table>
+          <p style="font-size: 12px; color: #5B6B82;">Sign in at /learn to access modules, HD recordings, live classes (6:00 PM IST), and assignments.</p>
+        </div>
+      `
+    };
+
+    const adminMail: nodemailer.SendMailOptions = {
+      from: `"RIS NextGen Billing" <${env.smtpUser}>`,
+      to: env.adminEmail,
+      subject: `[Payment Paid] ${formattedAmount} — ${payload.fullName} (${payload.courseTitle})`,
+      html: `
+        <div style="font-family: Inter, Arial, sans-serif; max-width: 600px; padding: 20px; border: 1px solid #d8e8f8; border-radius: 12px;">
+          <h3 style="color: #0B3A8C; margin-top: 0;">Course Payment Verified</h3>
+          <p><strong>Receipt:</strong> ${escapeHtml(payload.receiptCode)} (${escapeHtml(payload.paymentId || 'N/A')})</p>
+          <p><strong>Student:</strong> ${escapeHtml(payload.fullName)} (${escapeHtml(payload.email)}, ${escapeHtml(payload.phone)})</p>
+          <p><strong>Course:</strong> ${escapeHtml(payload.courseTitle)}</p>
+          <p><strong>Batch:</strong> ${escapeHtml(payload.batchLabel)} (${escapeHtml(payload.batchDate)})</p>
+          <p><strong>Amount:</strong> ${escapeHtml(formattedAmount)} (${escapeHtml(payload.paymentMode)})</p>
+        </div>
+      `
+    };
+
+    return Promise.all([sendSafeMail(studentMail), sendSafeMail(adminMail)]);
+  },
+
+  async sendContactNotification(payload: {
+    fullName: string;
+    email: string;
+    phone: string;
+    inquiryType: string;
+    message?: string;
+  }) {
+    return sendSafeMail({
+      from: `"RIS NextGen Contact Desk" <${env.smtpUser}>`,
+      to: env.adminEmail,
+      replyTo: payload.email,
+      subject: `[Contact Inquiry] ${payload.fullName} — ${payload.inquiryType}`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 20px; border: 1px solid #d8e8f8; border-radius: 12px;">
+          <h2 style="color: #0B3A8C; margin-top: 0;">New Online Admissions Inquiry</h2>
+          <p><strong>Name:</strong> ${escapeHtml(payload.fullName)}</p>
+          <p><strong>Email:</strong> ${escapeHtml(payload.email)}</p>
+          <p><strong>Phone:</strong> ${escapeHtml(payload.phone)}</p>
+          <p><strong>Category:</strong> ${escapeHtml(payload.inquiryType)}</p>
+          <p><strong>Message:</strong><br/>${escapeHtml(payload.message || 'Callback requested')}</p>
+        </div>
+      `
+    });
+  }
+};

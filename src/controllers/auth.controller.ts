@@ -1,0 +1,469 @@
+import { Request, Response } from 'express';
+import bcrypt from 'bcryptjs';
+import { UserModel } from '../models/User.model.js';
+import { SettingModel } from '../models/Setting.model.js';
+import { NotificationModel } from '../models/Notification.model.js';
+import {
+  clearAuthCookies,
+  generateRandomToken,
+  hashToken,
+  REFRESH_COOKIE_NAME,
+  setAuthCookies,
+  signAccessToken,
+  signMfaChallengeToken,
+  signRefreshToken,
+  verifyMfaChallengeToken,
+  verifyRefreshToken
+} from '../services/token.service.js';
+import { EmailService } from '../services/email.service.js';
+import { MfaService } from '../services/mfa.service.js';
+import { recordAuditLog } from '../middleware/audit.middleware.js';
+import { ApiError } from '../utils/ApiError.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { env } from '../config/env.js';
+import {
+  assertDeliverableEmail,
+  normalizeInternationalPhone
+} from '../utils/emailValidation.js';
+
+function sanitizeUser(user: Record<string, any>) {
+  return {
+    id: String(user._id),
+    fullName: user.fullName,
+    email: user.email,
+    phone: user.phone,
+    role: user.role,
+    status: user.status,
+    studentCode: user.studentCode,
+    avatarUrl: user.avatarUrl,
+    headline: user.headline,
+    bio: user.bio,
+    location: user.location,
+    emailVerified: Boolean(user.emailVerified),
+    mfaEnabled: Boolean(user.mfaEnabled),
+    lastLoginAt: user.lastLoginAt,
+    createdAt: user.createdAt
+  };
+}
+
+export const AuthController = {
+  register: asyncHandler(async (req: Request, res: Response) => {
+    const settings = await SettingModel.findOne({ key: 'platform_settings' }).lean();
+    if (settings && settings.features && settings.features.enableSelfRegistration === false) {
+      throw new ApiError(403, 'Public registration is currently disabled by administrator.');
+    }
+
+    const { fullName, email, phone, password } = req.body;
+    const emailCheck = await assertDeliverableEmail(email);
+    const normalizedEmail = emailCheck.normalizedEmail;
+    const normalizedPhone = normalizeInternationalPhone(phone);
+
+    const existing = await UserModel.findOne({ email: normalizedEmail }).lean();
+    if (existing) {
+      throw new ApiError(409, 'An account with this email address already exists.');
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    const verifyToken = generateRandomToken();
+    const studentCode = `RIS-${new Date().getFullYear()}-${String(
+      Math.floor(10000 + Math.random() * 90000)
+    )}`;
+
+    const user = await UserModel.create({
+      fullName,
+      email: normalizedEmail,
+      phone: normalizedPhone,
+      passwordHash,
+      role: 'Student',
+      status: 'active',
+      studentCode,
+      emailVerified: false,
+      emailVerificationTokenHash: verifyToken.hash,
+      emailVerificationExpires: new Date(Date.now() + 24 * 60 * 60 * 1000)
+    });
+
+    const verifyUrl = `${env.frontendUrl}/verify-email?token=${verifyToken.raw}`;
+    await EmailService.sendVerificationEmail(user.email, user.fullName, verifyUrl);
+
+    await NotificationModel.create({
+      recipient: user._id,
+      title: 'Welcome to RIS NextGen LMS',
+      message: 'Explore our 100% online live cohorts and complete your email verification.',
+      type: 'system',
+      actionUrl: '/learn/profile'
+    });
+
+    const accessToken = signAccessToken(String(user._id), user.email, user.role);
+    const refreshToken = signRefreshToken(String(user._id), user.email, user.role);
+    setAuthCookies(res, accessToken, refreshToken);
+
+    await recordAuditLog({
+      req,
+      actorId: String(user._id),
+      actorEmail: user.email,
+      actorRole: user.role,
+      action: 'AUTH_REGISTER',
+      resourceType: 'User',
+      resourceId: String(user._id)
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Account created successfully. Check your email for the verification link.',
+      user: sanitizeUser(user.toObject()),
+      accessToken
+    });
+  }),
+
+  login: asyncHandler(async (req: Request, res: Response) => {
+    const { email, password } = req.body;
+    const normalizedEmail = email.toLowerCase();
+
+    const user = await UserModel.findOne({ email: normalizedEmail }).select(
+      '+passwordHash +mfaSecret'
+    );
+    if (!user) {
+      throw new ApiError(401, 'Invalid email address or password.');
+    }
+
+    if (user.status === 'suspended') {
+      throw new ApiError(
+        403,
+        user.suspendedReason
+          ? `Account suspended: ${user.suspendedReason}`
+          : 'This account has been suspended.'
+      );
+    }
+
+    const passwordMatches = await bcrypt.compare(password, user.passwordHash);
+    if (!passwordMatches) {
+      await recordAuditLog({
+        req,
+        actorId: String(user._id),
+        actorEmail: user.email,
+        actorRole: user.role,
+        action: 'AUTH_LOGIN_FAILED',
+        resourceType: 'User',
+        resourceId: String(user._id),
+        status: 'failure'
+      });
+      throw new ApiError(401, 'Invalid email address or password.');
+    }
+
+    // Enforce Admin MFA when enabled on admin user
+    if ((user.role === 'Admin' || user.role === 'SuperAdmin') && user.mfaEnabled) {
+      const challengeToken = signMfaChallengeToken(String(user._id));
+      return res.json({
+        success: true,
+        mfaRequired: true,
+        challengeToken,
+        message: 'Multi-factor authentication verification required for admin access.'
+      });
+    }
+
+    user.lastLoginAt = new Date();
+    await user.save();
+
+    const accessToken = signAccessToken(String(user._id), user.email, user.role);
+    const refreshToken = signRefreshToken(String(user._id), user.email, user.role);
+    setAuthCookies(res, accessToken, refreshToken);
+
+    await recordAuditLog({
+      req,
+      actorId: String(user._id),
+      actorEmail: user.email,
+      actorRole: user.role,
+      action: 'AUTH_LOGIN',
+      resourceType: 'User',
+      resourceId: String(user._id)
+    });
+
+    return res.json({
+      success: true,
+      mfaRequired: false,
+      user: sanitizeUser(user.toObject()),
+      accessToken
+    });
+  }),
+
+  sendAdminMfaEmailOtp: asyncHandler(async (req: Request, res: Response) => {
+    const { challengeToken } = req.body;
+    if (!challengeToken) {
+      throw new ApiError(400, 'Challenge token is required.');
+    }
+    const payload = verifyMfaChallengeToken(challengeToken);
+    const user = await UserModel.findById(payload.sub);
+    if (!user) {
+      throw new ApiError(404, 'Account not found.');
+    }
+
+    const otp = MfaService.generateEmailOtp();
+    user.mfaEmailOtpHash = otp.hash;
+    user.mfaEmailOtpExpires = otp.expiresAt;
+    await user.save();
+
+    await EmailService.sendAdminMfaCode(user.email, user.fullName, otp.code);
+
+    res.json({
+      success: true,
+      message: 'A 6-digit verification code has been dispatched to your admin email.'
+    });
+  }),
+
+  verifyMfaLogin: asyncHandler(async (req: Request, res: Response) => {
+    const { challengeToken, code } = req.body;
+    let payload;
+    try {
+      payload = verifyMfaChallengeToken(challengeToken);
+    } catch {
+      throw new ApiError(401, 'MFA challenge expired. Please log in again.');
+    }
+
+    const user = await UserModel.findById(payload.sub).select(
+      '+mfaSecret +mfaEmailOtpHash +mfaEmailOtpExpires'
+    );
+    if (!user) {
+      throw new ApiError(404, 'User not found.');
+    }
+
+    const totpValid = user.mfaSecret ? MfaService.verifyTotp(code, user.mfaSecret) : false;
+    const emailOtpValid =
+      Boolean(user.mfaEmailOtpHash && user.mfaEmailOtpExpires) &&
+      user.mfaEmailOtpExpires!.getTime() > Date.now() &&
+      hashToken(code) === user.mfaEmailOtpHash;
+
+    if (!totpValid && !emailOtpValid) {
+      throw new ApiError(401, 'Invalid or expired verification code.');
+    }
+
+    user.mfaEmailOtpHash = undefined;
+    user.mfaEmailOtpExpires = undefined;
+    user.lastLoginAt = new Date();
+    await user.save();
+
+    const accessToken = signAccessToken(String(user._id), user.email, user.role);
+    const refreshToken = signRefreshToken(String(user._id), user.email, user.role);
+    setAuthCookies(res, accessToken, refreshToken);
+
+    await recordAuditLog({
+      req,
+      actorId: String(user._id),
+      actorEmail: user.email,
+      actorRole: user.role,
+      action: 'ADMIN_MFA_VERIFIED',
+      resourceType: 'User',
+      resourceId: String(user._id)
+    });
+
+    res.json({
+      success: true,
+      user: sanitizeUser(user.toObject()),
+      accessToken
+    });
+  }),
+
+  setupAdminMfa: asyncHandler(async (req: Request, res: Response) => {
+    const user = await UserModel.findById(req.user!.id).select('+mfaSecret');
+    if (!user) throw new ApiError(404, 'User not found.');
+
+    const { secret, otpauthUrl } = MfaService.generateTotpSecret(user.email);
+    const qrDataUrl = await MfaService.generateQrDataUrl(otpauthUrl);
+
+    user.mfaSecret = secret;
+    await user.save();
+
+    res.json({
+      success: true,
+      secret,
+      qrDataUrl
+    });
+  }),
+
+  enableAdminMfa: asyncHandler(async (req: Request, res: Response) => {
+    const { code } = req.body;
+    if (!code) throw new ApiError(400, 'Authenticator code is required to enable MFA.');
+
+    const user = await UserModel.findById(req.user!.id).select('+mfaSecret');
+    if (!user || !user.mfaSecret) {
+      throw new ApiError(400, 'MFA setup has not been initiated.');
+    }
+
+    if (!MfaService.verifyTotp(String(code), user.mfaSecret)) {
+      throw new ApiError(400, 'Invalid authenticator verification code.');
+    }
+
+    user.mfaEnabled = true;
+    await user.save();
+
+    await recordAuditLog({
+      req,
+      actorId: String(user._id),
+      actorEmail: user.email,
+      actorRole: user.role,
+      action: 'ADMIN_MFA_ENABLED',
+      resourceType: 'User',
+      resourceId: String(user._id)
+    });
+
+    res.json({ success: true, mfaEnabled: true, message: 'Admin MFA enabled successfully.' });
+  }),
+
+  disableAdminMfa: asyncHandler(async (req: Request, res: Response) => {
+    const user = await UserModel.findById(req.user!.id);
+    if (!user) throw new ApiError(404, 'User not found.');
+    user.mfaEnabled = false;
+    user.mfaSecret = undefined;
+    await user.save();
+
+    await recordAuditLog({
+      req,
+      actorId: String(user._id),
+      actorEmail: user.email,
+      actorRole: user.role,
+      action: 'ADMIN_MFA_DISABLED',
+      resourceType: 'User',
+      resourceId: String(user._id)
+    });
+
+    res.json({ success: true, mfaEnabled: false });
+  }),
+
+  logout: asyncHandler(async (req: Request, res: Response) => {
+    clearAuthCookies(res);
+    if (req.user) {
+      await recordAuditLog({
+        req,
+        actorId: req.user.id,
+        actorEmail: req.user.email,
+        actorRole: req.user.role,
+        action: 'AUTH_LOGOUT',
+        resourceType: 'User',
+        resourceId: req.user.id
+      });
+    }
+    res.json({ success: true, message: 'Logged out successfully.' });
+  }),
+
+  refresh: asyncHandler(async (req: Request, res: Response) => {
+    const token = req.cookies?.[REFRESH_COOKIE_NAME];
+    if (!token) throw new ApiError(401, 'Refresh token missing.');
+
+    let payload;
+    try {
+      payload = verifyRefreshToken(token);
+    } catch {
+      throw new ApiError(401, 'Invalid refresh token.');
+    }
+
+    const user = await UserModel.findById(payload.sub);
+    if (!user || user.status === 'suspended') {
+      throw new ApiError(401, 'Account unavailable.');
+    }
+
+    const accessToken = signAccessToken(String(user._id), user.email, user.role);
+    const refreshToken = signRefreshToken(String(user._id), user.email, user.role);
+    setAuthCookies(res, accessToken, refreshToken);
+
+    res.json({ success: true, accessToken, user: sanitizeUser(user.toObject()) });
+  }),
+
+  verifyEmail: asyncHandler(async (req: Request, res: Response) => {
+    const rawToken = String(req.query.token || req.body?.token || '');
+    if (!rawToken) throw new ApiError(400, 'Verification token is required.');
+
+    const hashed = hashToken(rawToken);
+    const user = await UserModel.findOne({
+      emailVerificationTokenHash: hashed,
+      emailVerificationExpires: { $gt: new Date() }
+    });
+
+    if (!user) {
+      throw new ApiError(400, 'Email verification token is invalid or expired.');
+    }
+
+    user.emailVerified = true;
+    user.emailVerificationTokenHash = undefined;
+    user.emailVerificationExpires = undefined;
+    await user.save();
+
+    res.json({ success: true, message: 'Email verified successfully. You can now access all features.' });
+  }),
+
+  resendVerification: asyncHandler(async (req: Request, res: Response) => {
+    const user = await UserModel.findById(req.user!.id);
+    if (!user) throw new ApiError(404, 'User not found.');
+    if (user.emailVerified) {
+      return res.json({ success: true, message: 'Email is already verified.' });
+    }
+    const verifyToken = generateRandomToken();
+    user.emailVerificationTokenHash = verifyToken.hash;
+    user.emailVerificationExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await user.save();
+
+    const verifyUrl = `${env.frontendUrl}/verify-email?token=${verifyToken.raw}`;
+    await EmailService.sendVerificationEmail(user.email, user.fullName, verifyUrl);
+
+    res.json({ success: true, message: 'Verification email resent.' });
+  }),
+
+  forgotPassword: asyncHandler(async (req: Request, res: Response) => {
+    const normalizedEmail = req.body.email.toLowerCase();
+    const user = await UserModel.findOne({ email: normalizedEmail });
+
+    if (user) {
+      const resetToken = generateRandomToken();
+      user.passwordResetTokenHash = resetToken.hash;
+      user.passwordResetExpires = new Date(Date.now() + 30 * 60 * 1000);
+      await user.save();
+
+      const resetUrl = `${env.frontendUrl}/reset-password?token=${resetToken.raw}`;
+      await EmailService.sendPasswordResetEmail(user.email, user.fullName, resetUrl);
+    }
+
+    res.json({
+      success: true,
+      message: 'If an account matches this email, a password reset link has been sent.'
+    });
+  }),
+
+  resetPassword: asyncHandler(async (req: Request, res: Response) => {
+    const { token, newPassword } = req.body;
+    const hashed = hashToken(token);
+
+    const user = await UserModel.findOne({
+      passwordResetTokenHash: hashed,
+      passwordResetExpires: { $gt: new Date() }
+    });
+
+    if (!user) {
+      throw new ApiError(400, 'Password reset token is invalid or has expired.');
+    }
+
+    user.passwordHash = await bcrypt.hash(newPassword, 12);
+    user.passwordResetTokenHash = undefined;
+    user.passwordResetExpires = undefined;
+    await user.save();
+
+    res.json({ success: true, message: 'Password updated successfully. Please sign in.' });
+  }),
+
+  me: asyncHandler(async (req: Request, res: Response) => {
+    const user = await UserModel.findById(req.user!.id).lean();
+    if (!user) throw new ApiError(404, 'User not found.');
+    res.json({ success: true, user: sanitizeUser(user) });
+  }),
+
+  updateProfile: asyncHandler(async (req: Request, res: Response) => {
+    const updatePayload = { ...req.body };
+    if (updatePayload.phone !== undefined) {
+      updatePayload.phone = normalizeInternationalPhone(updatePayload.phone) || '';
+    }
+    const user = await UserModel.findByIdAndUpdate(
+      req.user!.id,
+      { $set: updatePayload },
+      { new: true, runValidators: true }
+    ).lean();
+    if (!user) throw new ApiError(404, 'User not found.');
+    res.json({ success: true, user: sanitizeUser(user) });
+  })
+};
