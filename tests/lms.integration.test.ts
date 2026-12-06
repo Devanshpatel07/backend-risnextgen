@@ -6,7 +6,7 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
 import { seedDatabase } from '../src/scripts/seed.js';
-import { setAdminCredentials } from '../src/scripts/set-admin.js';
+import { ensureAdminFromEnv, setAdminCredentials } from '../src/scripts/set-admin.js';
 import {
   BatchModel,
   CategoryModel,
@@ -711,5 +711,32 @@ describe('RIS NextGen LMS Backend Integration Suite', () => {
     assert.equal(newLogin.status, 200);
     assert.equal(newLogin.body.user.role, 'SuperAdmin');
     assert.equal(newLogin.body.user.emailVerified, true);
+
+    // Without forceSync, ensureAdminFromEnv preserves existing Admin credentials
+    const skipped = await ensureAdminFromEnv({
+      email: adminEmail,
+      password: 'ShouldNotOverwrite@2026',
+      forceSync: false,
+      mongodbUri: mongod.getUri(),
+      quiet: true
+    });
+    assert.equal(skipped.action, 'skipped');
+
+    // With forceSync=true, ensureAdminFromEnv resets the Admin password cleanly
+    const updated = await ensureAdminFromEnv({
+      email: adminEmail,
+      password: 'ForceSyncedAdmin@2026',
+      forceSync: true,
+      mongodbUri: mongod.getUri(),
+      quiet: true
+    });
+    assert.equal(updated.action, 'updated');
+
+    const forceLogin = await request(app).post('/api/auth/login').send({
+      email: adminEmail,
+      password: 'ForceSyncedAdmin@2026'
+    });
+    assert.equal(forceLogin.status, 200);
+    assert.equal(forceLogin.body.user.role, 'SuperAdmin');
   });
 });

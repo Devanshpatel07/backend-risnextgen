@@ -3,10 +3,12 @@ import { connectDatabase } from './config/db.js';
 import { env } from './config/env.js';
 import { EmailService } from './services/email.service.js';
 import { startBackgroundJobs } from './jobs/liveSessionReminder.job.js';
+import { ensureAdminFromEnv } from './scripts/set-admin.js';
 
 async function bootstrap() {
   try {
     await connectDatabase(env.mongodbUri);
+    await ensureAdminFromEnv();
     await EmailService.verifyConnection();
     startBackgroundJobs();
 

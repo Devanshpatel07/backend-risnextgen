@@ -91,6 +91,66 @@ export async function setAdminCredentials(options: SetAdminOptions = {}) {
   return admin;
 }
 
+/**
+ * Automatically ensures an Admin / SuperAdmin account exists on server boot
+ * when ADMIN_EMAIL + ADMIN_INITIAL_PASSWORD are configured (ideal for Render Free tier).
+ */
+export async function ensureAdminFromEnv(
+  options: SetAdminOptions & { forceSync?: boolean } = {}
+): Promise<{ action: 'skipped' | 'created' | 'updated'; email?: string }> {
+  const log = (...args: unknown[]) => {
+    if (!options.quiet) console.log(...args);
+  };
+
+  const password = (options.password ?? process.env.ADMIN_INITIAL_PASSWORD ?? '').trim();
+  if (!password) {
+    return { action: 'skipped' };
+  }
+  if (password.length < 8) {
+    log('[BOOTSTRAP] Ignoring ADMIN_INITIAL_PASSWORD because it must be at least 8 characters.');
+    return { action: 'skipped' };
+  }
+
+  const email = (options.email ?? process.env.ADMIN_EMAIL ?? env.adminEmail ?? '')
+    .trim()
+    .toLowerCase();
+  if (!email || !email.includes('@')) {
+    log('[BOOTSTRAP] Ignoring ADMIN_INITIAL_PASSWORD because ADMIN_EMAIL is invalid.');
+    return { action: 'skipped' };
+  }
+
+  const mongoUri = (options.mongodbUri ?? process.env.MONGODB_URI ?? env.mongodbUri ?? '').trim();
+  await connectDatabase(mongoUri);
+
+  const forceSync = options.forceSync ?? process.env.ADMIN_FORCE_SYNC === 'true';
+  const existingAnyAdmin = await UserModel.exists({ role: { $in: ['SuperAdmin', 'Admin'] } });
+  const existingTarget = await UserModel.exists({ email });
+
+  if (existingAnyAdmin && !forceSync) {
+    log(
+      '[BOOTSTRAP] Admin account already exists; skipping ADMIN_INITIAL_PASSWORD. Set ADMIN_FORCE_SYNC=true temporarily to reset.'
+    );
+    return { action: 'skipped' };
+  }
+
+  const admin = await setAdminCredentials({
+    email,
+    password,
+    fullName: options.fullName,
+    phone: options.phone,
+    mongodbUri: mongoUri,
+    quiet: options.quiet
+  });
+
+  if (forceSync && existingAnyAdmin) {
+    log(
+      '[BOOTSTRAP] Updated Admin credentials from env (ADMIN_FORCE_SYNC=true). Set ADMIN_FORCE_SYNC=false after logging in.'
+    );
+  }
+
+  return { action: existingTarget ? 'updated' : 'created', email: admin.email };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [cliEmail, cliPassword, cliFullName, cliPhone] = process.argv.slice(2);
   setAdminCredentials({
