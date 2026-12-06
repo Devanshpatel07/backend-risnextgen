@@ -11,6 +11,7 @@
     "start": "node dist/server.js",
     "seed": "tsx src/scripts/seed.ts",
     "bootstrap:prod": "tsx src/scripts/bootstrap-prod.ts",
+    "set-admin": "tsx src/scripts/set-admin.ts",
     "clean:mock": "tsx src/scripts/clean-mock-data.ts",
     "migrate": "tsx src/scripts/migrate.ts",
     "typecheck": "tsc --noEmit",

@@ -6,6 +6,7 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
 import { seedDatabase } from '../src/scripts/seed.js';
+import { setAdminCredentials } from '../src/scripts/set-admin.js';
 import {
   BatchModel,
   CategoryModel,
@@ -669,5 +670,46 @@ describe('RIS NextGen LMS Backend Integration Suite', () => {
     assert.equal(usdVerify.body.payment.countryCode, 'US');
     assert.equal(usdVerify.body.payment.status, 'paid');
     assert.equal(usdVerify.body.enrollment.status, 'active');
+  });
+
+  it('creates and resets SuperAdmin credentials cleanly via setAdminCredentials', async () => {
+    await assert.rejects(
+      () =>
+        setAdminCredentials({
+          email: 'customadmin@gmail.com',
+          password: 'ValidPass@2026',
+          mongodbUri: 'mongodb+srv://user:pass@<cluster>.mongodb.net/risnext_lms'
+        }),
+      /Replace placeholder values/i
+    );
+
+    const adminEmail = 'custom.superadmin@gmail.com';
+    await setAdminCredentials({
+      email: adminEmail,
+      password: 'FirstAdminPass@2026',
+      mongodbUri: mongod.getUri(),
+      quiet: true
+    });
+
+    await setAdminCredentials({
+      email: adminEmail,
+      password: 'RotatedAdminPass@2026',
+      mongodbUri: mongod.getUri(),
+      quiet: true
+    });
+
+    const oldLogin = await request(app).post('/api/auth/login').send({
+      email: adminEmail,
+      password: 'FirstAdminPass@2026'
+    });
+    assert.equal(oldLogin.status, 401);
+
+    const newLogin = await request(app).post('/api/auth/login').send({
+      email: adminEmail,
+      password: 'RotatedAdminPass@2026'
+    });
+    assert.equal(newLogin.status, 200);
+    assert.equal(newLogin.body.user.role, 'SuperAdmin');
+    assert.equal(newLogin.body.user.emailVerified, true);
   });
 });
