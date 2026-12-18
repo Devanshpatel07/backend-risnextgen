@@ -108,14 +108,19 @@ export async function ensureAdminFromEnv(
     .trim()
     .toLowerCase();
 
-  if (disableMfa && email && email.includes('@')) {
+  if (disableMfa) {
     const uri = (options.mongodbUri ?? process.env.MONGODB_URI ?? env.mongodbUri ?? '').trim();
     await connectDatabase(uri);
-    await UserModel.updateOne(
-      { email, role: { $in: ['Admin', 'SuperAdmin'] } },
-      { $set: { mfaEnabled: false }, $unset: { mfaSecret: '', mfaEmailOtpHash: '', mfaEmailOtpExpires: '' } }
+    const filter = email && email.includes('@')
+      ? { email, role: { $in: ['Admin', 'SuperAdmin'] } }
+      : { role: { $in: ['Admin', 'SuperAdmin'] } };
+    const res = await UserModel.updateMany(filter, {
+      $set: { mfaEnabled: false },
+      $unset: { mfaSecret: '', mfaEmailOtpHash: '', mfaEmailOtpExpires: '' }
+    });
+    log(
+      `[BOOTSTRAP] Disabled Admin MFA on ${res.modifiedCount} admin account(s) via ADMIN_DISABLE_MFA=true.`
     );
-    log(`[BOOTSTRAP] Disabled Admin MFA on ${email} via ADMIN_DISABLE_MFA=true. Remove this flag after login.`);
   }
 
   if (!password) {

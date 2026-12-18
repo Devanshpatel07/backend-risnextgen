@@ -42,7 +42,7 @@ function getTransporter(): { transporter: nodemailer.Transporter | null; reason?
   if (isPlaceholderCredential(env.smtpUser) || isPlaceholderCredential(env.smtpPass)) {
     return {
       transporter: null,
-      reason: 'SMTP_USER or 16-character Gmail App Password (SMTP_PASS) is not configured on the server.'
+      reason: 'SMTP_USER or SMTP_PASS is not configured on Render Environment'
     };
   }
   if (!cachedTransporter) {
@@ -52,11 +52,54 @@ function getTransporter(): { transporter: nodemailer.Transporter | null; reason?
   return { transporter: cachedTransporter };
 }
 
+async function sendViaResend(
+  mail: nodemailer.SendMailOptions
+): Promise<{ sent: boolean; reason?: string }> {
+  if (!env.resendApiKey) {
+    return { sent: false, reason: 'RESEND_API_KEY not configured' };
+  }
+  try {
+    const recipients = Array.isArray(mail.to)
+      ? mail.to.map((v) => String(v))
+      : mail.to
+        ? [String(mail.to)]
+        : [];
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.resendApiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from: env.resendFrom,
+        to: recipients,
+        subject: String(mail.subject || 'RIS NextGen Notification'),
+        html: String(mail.html || ''),
+        ...(mail.replyTo ? { reply_to: String(mail.replyTo) } : {})
+      })
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      return { sent: false, reason: errBody?.message || `Resend HTTP ${res.status}` };
+    }
+    return { sent: true };
+  } catch (err) {
+    return { sent: false, reason: (err as Error).message || 'Resend delivery error' };
+  }
+}
+
 async function sendMailDetailed(
   mail: nodemailer.SendMailOptions
 ): Promise<{ sent: boolean; reason?: string }> {
+  if (env.nodeEnv === 'test' || process.env.NODE_TEST_CONTEXT) {
+    return { sent: false, reason: 'SMTP skipped in test mode' };
+  }
+
   const { transporter, reason } = getTransporter();
   if (!transporter) {
+    if (env.resendApiKey) {
+      return sendViaResend(mail);
+    }
     return { sent: false, reason };
   }
   try {
@@ -77,10 +120,16 @@ async function sendMailDetailed(
       } catch (fallbackErr) {
         const fallbackMsg = (fallbackErr as Error).message || msg;
         console.warn('[MAIL FALLBACK 465 WARN]', fallbackMsg);
+        if (env.resendApiKey) {
+          return sendViaResend(mail);
+        }
         return { sent: false, reason: fallbackMsg };
       }
     }
 
+    if (env.resendApiKey) {
+      return sendViaResend(mail);
+    }
     return { sent: false, reason: msg };
   }
 }
