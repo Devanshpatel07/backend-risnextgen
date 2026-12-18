@@ -1,48 +1,98 @@
 import nodemailer from 'nodemailer';
+import SMTPTransport from 'nodemailer/lib/smtp-transport/index.js';
 import { env } from '../config/env.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 
 let cachedTransporter: nodemailer.Transporter | null = null;
 
-function getTransporter(): nodemailer.Transporter | null {
-  if (!env.smtpUser || !env.smtpPass || env.nodeEnv === 'test' || process.env.NODE_TEST_CONTEXT) {
-    return null;
-  }
-  if (!cachedTransporter) {
-    const isDirectSsl = env.smtpSecure && env.smtpPort === 465;
-    cachedTransporter = nodemailer.createTransport({
-      host: env.smtpHost,
-      port: env.smtpPort,
-      secure: isDirectSsl,
-      auth: {
-        user: env.smtpUser,
-        pass: env.smtpPass
-      },
-      tls: {
-        rejectUnauthorized: false
-      }
-    });
-  }
-  return cachedTransporter;
+function isPlaceholderCredential(val: string): boolean {
+  const lower = val.trim().toLowerCase();
+  return (
+    !lower ||
+    lower.includes('your-16-char-app-password') ||
+    lower.includes('placeholder') ||
+    lower === 'changeme'
+  );
 }
 
-async function sendSafeMail(mail: nodemailer.SendMailOptions): Promise<boolean> {
-  const transporter = getTransporter();
+function buildTransport(host: string, port: number, secure: boolean): nodemailer.Transporter {
+  const transportOpts: SMTPTransport.Options & { family?: number } = {
+    host,
+    port,
+    secure,
+    family: 4,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+    auth: {
+      user: env.smtpUser,
+      pass: env.smtpPass
+    },
+    tls: {
+      rejectUnauthorized: false
+    }
+  };
+  return nodemailer.createTransport(transportOpts);
+}
+
+function getTransporter(): { transporter: nodemailer.Transporter | null; reason?: string } {
+  if (env.nodeEnv === 'test' || process.env.NODE_TEST_CONTEXT) {
+    return { transporter: null, reason: 'SMTP skipped in test mode' };
+  }
+  if (isPlaceholderCredential(env.smtpUser) || isPlaceholderCredential(env.smtpPass)) {
+    return {
+      transporter: null,
+      reason: 'SMTP_USER or 16-character Gmail App Password (SMTP_PASS) is not configured on the server.'
+    };
+  }
+  if (!cachedTransporter) {
+    const isDirectSsl = env.smtpSecure || env.smtpPort === 465;
+    cachedTransporter = buildTransport(env.smtpHost, env.smtpPort, isDirectSsl);
+  }
+  return { transporter: cachedTransporter };
+}
+
+async function sendMailDetailed(
+  mail: nodemailer.SendMailOptions
+): Promise<{ sent: boolean; reason?: string }> {
+  const { transporter, reason } = getTransporter();
   if (!transporter) {
-    return false;
+    return { sent: false, reason };
   }
   try {
     await transporter.sendMail(mail);
-    return true;
+    return { sent: true };
   } catch (err) {
-    console.warn('[MAIL WARN]', (err as Error).message);
-    return false;
+    const msg = (err as Error).message || 'SMTP delivery error';
+    console.warn('[MAIL WARN]', msg);
+
+    // Cloud containers (e.g. Render) occasionally block port 587 STARTTLS; fallback to port 465 SSL IPv4
+    const isAuthError = /535|Invalid login|Username and Password not accepted/i.test(msg);
+    if (!isAuthError && env.smtpHost.includes('gmail.com') && env.smtpPort !== 465) {
+      try {
+        const sslTransporter = buildTransport(env.smtpHost, 465, true);
+        await sslTransporter.sendMail(mail);
+        cachedTransporter = sslTransporter;
+        return { sent: true };
+      } catch (fallbackErr) {
+        const fallbackMsg = (fallbackErr as Error).message || msg;
+        console.warn('[MAIL FALLBACK 465 WARN]', fallbackMsg);
+        return { sent: false, reason: fallbackMsg };
+      }
+    }
+
+    return { sent: false, reason: msg };
   }
+}
+
+async function sendSafeMail(mail: nodemailer.SendMailOptions): Promise<boolean> {
+  const res = await sendMailDetailed(mail);
+  return res.sent;
 }
 
 export const EmailService = {
   async verifyConnection(): Promise<void> {
-    const transporter = getTransporter();
+    const { transporter } = getTransporter();
     if (!transporter) return;
     try {
       await transporter.verify();
@@ -104,8 +154,8 @@ export const EmailService = {
     });
   },
 
-  async sendAdminMfaCode(to: string, fullName: string, code: string) {
-    return sendSafeMail({
+  async sendAdminMfaCodeWithStatus(to: string, fullName: string, code: string) {
+    return sendMailDetailed({
       from: `"RIS NextGen Admin Security" <${env.smtpUser}>`,
       to,
       subject: `Admin Login Verification Code: ${code}`,
@@ -120,6 +170,11 @@ export const EmailService = {
         </div>
       `
     });
+  },
+
+  async sendAdminMfaCode(to: string, fullName: string, code: string) {
+    const res = await this.sendAdminMfaCodeWithStatus(to, fullName, code);
+    return res.sent;
   },
 
   async sendReservationEmails(payload: {

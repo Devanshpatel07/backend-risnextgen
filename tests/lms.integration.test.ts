@@ -828,5 +828,48 @@ describe('RIS NextGen LMS Backend Integration Suite', () => {
       .post(`/api/communications/tickets/${tkt.body.ticket._id}/reply`)
       .send({ message: 'Also adding my cohort preference.' });
     assert.equal(tktReply.status, 200);
+
+    // Admin MFA login automatically prepares 6-digit email OTP and verifies cleanly
+    const mfaAdminEmail = 'mfa.admin.check@risnext.com';
+    await setAdminCredentials({
+      email: mfaAdminEmail,
+      password: 'MfaAdminPass@2026',
+      mongodbUri: mongod.getUri(),
+      quiet: true
+    });
+    await UserModel.updateOne({ email: mfaAdminEmail }, { $set: { mfaEnabled: true } });
+
+    const mfaLogin = await request(app).post('/api/auth/login').send({
+      email: mfaAdminEmail,
+      password: 'MfaAdminPass@2026'
+    });
+    assert.equal(mfaLogin.status, 200);
+    assert.equal(mfaLogin.body.mfaRequired, true);
+    assert.ok(mfaLogin.body.challengeToken);
+
+    const adminDoc = await UserModel.findOne({ email: mfaAdminEmail }).select('+mfaEmailOtpHash').lean();
+    assert.ok(adminDoc?.mfaEmailOtpHash);
+
+    const resendMfa = await request(app)
+      .post('/api/auth/mfa/email-otp')
+      .send({ challengeToken: mfaLogin.body.challengeToken });
+    assert.equal(resendMfa.status, 200);
+
+    const knownMfaOtp = '654321';
+    await UserModel.updateOne(
+      { email: mfaAdminEmail },
+      {
+        $set: {
+          mfaEmailOtpHash: crypto.createHash('sha256').update(knownMfaOtp).digest('hex'),
+          mfaEmailOtpExpires: new Date(Date.now() + 10 * 60 * 1000)
+        }
+      }
+    );
+    const mfaVerified = await request(app).post('/api/auth/mfa/verify').send({
+      challengeToken: mfaLogin.body.challengeToken,
+      code: knownMfaOtp
+    });
+    assert.equal(mfaVerified.status, 200);
+    assert.equal(mfaVerified.body.user.role, 'SuperAdmin');
   });
 });

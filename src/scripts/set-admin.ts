@@ -102,7 +102,22 @@ export async function ensureAdminFromEnv(
     if (!options.quiet) console.log(...args);
   };
 
+  const disableMfa = process.env.ADMIN_DISABLE_MFA === 'true';
   const password = (options.password ?? process.env.ADMIN_INITIAL_PASSWORD ?? '').trim();
+  const email = (options.email ?? process.env.ADMIN_EMAIL ?? env.adminEmail ?? '')
+    .trim()
+    .toLowerCase();
+
+  if (disableMfa && email && email.includes('@')) {
+    const uri = (options.mongodbUri ?? process.env.MONGODB_URI ?? env.mongodbUri ?? '').trim();
+    await connectDatabase(uri);
+    await UserModel.updateOne(
+      { email, role: { $in: ['Admin', 'SuperAdmin'] } },
+      { $set: { mfaEnabled: false }, $unset: { mfaSecret: '', mfaEmailOtpHash: '', mfaEmailOtpExpires: '' } }
+    );
+    log(`[BOOTSTRAP] Disabled Admin MFA on ${email} via ADMIN_DISABLE_MFA=true. Remove this flag after login.`);
+  }
+
   if (!password) {
     return { action: 'skipped' };
   }
@@ -111,9 +126,6 @@ export async function ensureAdminFromEnv(
     return { action: 'skipped' };
   }
 
-  const email = (options.email ?? process.env.ADMIN_EMAIL ?? env.adminEmail ?? '')
-    .trim()
-    .toLowerCase();
   if (!email || !email.includes('@')) {
     log('[BOOTSTRAP] Ignoring ADMIN_INITIAL_PASSWORD because ADMIN_EMAIL is invalid.');
     return { action: 'skipped' };

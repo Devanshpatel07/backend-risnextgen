@@ -168,14 +168,28 @@ export const AuthController = {
       throw new ApiError(401, 'Invalid email address or password.');
     }
 
-    // Enforce Admin MFA when enabled on admin user
+    // Enforce Admin MFA when enabled on admin user and dispatch email OTP immediately
     if ((user.role === 'Admin' || user.role === 'SuperAdmin') && user.mfaEnabled) {
+      const otp = MfaService.generateEmailOtp();
+      user.mfaEmailOtpHash = otp.hash;
+      user.mfaEmailOtpExpires = otp.expiresAt;
+      await user.save();
+
+      const delivery = await EmailService.sendAdminMfaCodeWithStatus(
+        user.email,
+        user.fullName,
+        otp.code
+      );
       const challengeToken = signMfaChallengeToken(String(user._id));
       return res.json({
         success: true,
         mfaRequired: true,
         challengeToken,
-        message: 'Multi-factor authentication verification required for admin access.'
+        emailOtpSent: delivery.sent,
+        mfaDeliveryWarning: delivery.sent ? undefined : delivery.reason,
+        message: delivery.sent
+          ? `A 6-digit verification OTP has been sent to ${user.email} (or enter your Authenticator App code).`
+          : 'Enter your 6-digit Authenticator App code. Automatic email OTP delivery could not send — check SMTP_USER and 16-char Gmail App Password (SMTP_PASS) on Render.'
       });
     }
 
@@ -220,11 +234,24 @@ export const AuthController = {
     user.mfaEmailOtpExpires = otp.expiresAt;
     await user.save();
 
-    await EmailService.sendAdminMfaCode(user.email, user.fullName, otp.code);
+    const isTestEnv = env.nodeEnv === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
+    const delivery = await EmailService.sendAdminMfaCodeWithStatus(
+      user.email,
+      user.fullName,
+      otp.code
+    );
+
+    if (!delivery.sent && !isTestEnv) {
+      throw new ApiError(
+        503,
+        `Could not send verification OTP to ${user.email}: ${delivery.reason || 'SMTP failed.'} Set SMTP_USER and a 16-character Gmail App Password in SMTP_PASS on Render, or enter your 6-digit Authenticator App code.`
+      );
+    }
 
     res.json({
       success: true,
-      message: 'A 6-digit verification code has been dispatched to your admin email.'
+      emailOtpSent: delivery.sent,
+      message: `A 6-digit verification code has been dispatched to ${user.email}.`
     });
   }),
 
