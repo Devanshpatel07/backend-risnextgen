@@ -52,16 +52,26 @@ export const EmailService = {
     }
   },
 
-  async sendVerificationEmail(to: string, fullName: string, verifyUrl: string) {
+  async sendVerificationEmail(to: string, fullName: string, verifyUrl: string, otpCode?: string) {
     return sendSafeMail({
       from: `"RIS NextGen Admissions" <${env.smtpUser}>`,
       to,
-      subject: 'Verify your RIS NextGen LMS account',
+      subject: otpCode
+        ? `Your RIS NextGen Verification OTP: ${otpCode}`
+        : 'Verify your RIS NextGen LMS account',
       html: `
         <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 24px; border: 1px solid #d8e8f8; border-radius: 16px;">
           <h2 style="color: #0B3A8C; margin-top: 0;">Verify Your Email Address</h2>
           <p style="color: #0A1A33;">Hello <strong>${escapeHtml(fullName)}</strong>,</p>
-          <p style="color: #5B6B82; line-height: 1.6;">Welcome to RIS NextGen! Click the button below to verify your email and activate full LMS access:</p>
+          ${
+            otpCode
+              ? `<p style="color: #5B6B82; line-height: 1.6;">Enter this <strong>6-digit verification OTP</strong> on the RIS NextGen verification form (valid for 15 minutes):</p>
+                 <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #0B3A8C; background: #EAF5FF; padding: 16px; border-radius: 12px; text-align: center; margin: 16px 0;">
+                   ${escapeHtml(otpCode)}
+                 </div>`
+              : ''
+          }
+          <p style="color: #5B6B82; line-height: 1.6;">Or click the button below to verify your email directly:</p>
           <p style="margin: 24px 0;">
             <a href="${escapeHtml(verifyUrl)}" style="background: #0B3A8C; color: #ffffff; padding: 12px 24px; border-radius: 10px; text-decoration: none; font-weight: bold;">
               Verify Email Account
@@ -233,6 +243,64 @@ export const EmailService = {
           <p><strong>Phone:</strong> ${escapeHtml(payload.phone)}</p>
           <p><strong>Category:</strong> ${escapeHtml(payload.inquiryType)}</p>
           <p><strong>Message:</strong><br/>${escapeHtml(payload.message || 'Callback requested')}</p>
+        </div>
+      `
+    });
+  },
+
+  async sendSupportTicketNotification(payload: {
+    ticketCode: string;
+    requesterName: string;
+    requesterEmail: string;
+    category: string;
+    priority: string;
+    subject: string;
+    message: string;
+    isReply?: boolean;
+  }) {
+    return sendSafeMail({
+      from: `"RIS NextGen Student Support" <${env.smtpUser}>`,
+      to: env.adminEmail,
+      replyTo: payload.requesterEmail,
+      subject: `[${payload.isReply ? 'Student Query Reply' : 'Student Query'} ${payload.ticketCode}] ${payload.subject}`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 20px; border: 1px solid #d8e8f8; border-radius: 12px;">
+          <h2 style="color: #0B3A8C; margin-top: 0;">${payload.isReply ? 'Student Query Follow-Up' : 'New Student Support Query'}</h2>
+          <p><strong>Ticket Code:</strong> ${escapeHtml(payload.ticketCode)}</p>
+          <p><strong>Student:</strong> ${escapeHtml(payload.requesterName)} (${escapeHtml(payload.requesterEmail)})</p>
+          <p><strong>Category / Priority:</strong> ${escapeHtml(payload.category)} &bull; ${escapeHtml(payload.priority)}</p>
+          <p><strong>Subject:</strong> ${escapeHtml(payload.subject)}</p>
+          <p><strong>Message:</strong><br/>${escapeHtml(payload.message)}</p>
+        </div>
+      `
+    });
+  },
+
+  async sendCareerApplicationNotification(payload: {
+    applicationCode: string;
+    fullName: string;
+    email: string;
+    phone: string;
+    opportunity: string;
+    expertise: string;
+    experience: string;
+    resumeName: string;
+    introduction?: string;
+  }) {
+    return sendSafeMail({
+      from: `"RIS NextGen Careers" <${env.smtpUser}>`,
+      to: env.adminEmail,
+      replyTo: payload.email,
+      subject: `[Career Application ${payload.applicationCode}] ${payload.fullName} — ${payload.opportunity}`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; padding: 20px; border: 1px solid #d8e8f8; border-radius: 12px;">
+          <h2 style="color: #0B3A8C; margin-top: 0;">New Career / Mentor Application</h2>
+          <p><strong>Application ID:</strong> ${escapeHtml(payload.applicationCode)}</p>
+          <p><strong>Role:</strong> ${escapeHtml(payload.opportunity)}</p>
+          <p><strong>Candidate:</strong> ${escapeHtml(payload.fullName)} (${escapeHtml(payload.email)}, ${escapeHtml(payload.phone)})</p>
+          <p><strong>Expertise / Experience:</strong> ${escapeHtml(payload.expertise)} &bull; ${escapeHtml(payload.experience)}</p>
+          <p><strong>Resume File:</strong> ${escapeHtml(payload.resumeName)}</p>
+          ${payload.introduction ? `<p><strong>Introduction:</strong><br/>${escapeHtml(payload.introduction)}</p>` : ''}
         </div>
       `
     });

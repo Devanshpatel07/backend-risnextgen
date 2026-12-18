@@ -19,6 +19,8 @@ export interface IUser extends Document {
   emailVerified: boolean;
   emailVerificationTokenHash?: string;
   emailVerificationExpires?: Date;
+  emailVerificationOtpHash?: string;
+  emailVerificationOtpExpires?: Date;
   passwordResetTokenHash?: string;
   passwordResetExpires?: Date;
   mfaEnabled: boolean;
@@ -65,6 +67,8 @@ const userSchema = new Schema<IUser>(
     emailVerified: { type: Boolean, default: false },
     emailVerificationTokenHash: { type: String, select: false },
     emailVerificationExpires: { type: Date, select: false },
+    emailVerificationOtpHash: { type: String, select: false },
+    emailVerificationOtpExpires: { type: Date, select: false },
     passwordResetTokenHash: { type: String, select: false },
     passwordResetExpires: { type: Date, select: false },
     mfaEnabled: { type: Boolean, default: false },

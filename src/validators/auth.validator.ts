@@ -26,6 +26,18 @@ export const resetPasswordSchema = z.object({
   newPassword: z.string().min(8, 'New password must be at least 8 characters').max(100)
 });
 
+export const verifyEmailOtpSchema = z.object({
+  email: z.string().trim().email('Valid email address is required'),
+  otp: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Email verification OTP must be a 6-digit code')
+});
+
+export const sendEmailOtpSchema = z.object({
+  email: z.string().trim().email('Valid email address is required')
+});
+
 export const updateProfileSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
   phone: z.string().trim().max(30).optional(),

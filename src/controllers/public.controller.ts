@@ -140,6 +140,18 @@ export const PublicController = {
       status: 'Under Review'
     });
 
+    await EmailService.sendCareerApplicationNotification({
+      applicationCode: application.applicationCode,
+      fullName: application.fullName,
+      email: application.email,
+      phone: application.phone,
+      opportunity: application.opportunity,
+      expertise: application.expertise,
+      experience: application.experience,
+      resumeName: application.resumeName,
+      introduction: application.introduction
+    });
+
     res.status(201).json({
       success: true,
       applicationId: application.applicationCode,

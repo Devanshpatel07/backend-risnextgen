@@ -7,7 +7,9 @@ import {
   loginSchema,
   registerSchema,
   resetPasswordSchema,
+  sendEmailOtpSchema,
   updateProfileSchema,
+  verifyEmailOtpSchema,
   verifyMfaSchema
 } from '../validators/auth.validator.js';
 
@@ -21,6 +23,8 @@ router.post('/logout', AuthController.logout);
 router.post('/refresh', AuthController.refresh);
 router.get('/verify-email', AuthController.verifyEmail);
 router.post('/verify-email', AuthController.verifyEmail);
+router.post('/send-verification-otp', validateBody(sendEmailOtpSchema), AuthController.sendVerificationOtp);
+router.post('/verify-email-otp', validateBody(verifyEmailOtpSchema), AuthController.verifyEmailOtp);
 router.post('/resend-verification', requireAuth, AuthController.resendVerification);
 router.post('/forgot-password', validateBody(forgotPasswordSchema), AuthController.forgotPassword);
 router.post('/reset-password', validateBody(resetPasswordSchema), AuthController.resetPassword);

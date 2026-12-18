@@ -5,6 +5,7 @@ import { SupportTicketModel } from '../models/SupportTicket.model.js';
 import { UserModel } from '../models/User.model.js';
 import { EnrollmentModel } from '../models/Enrollment.model.js';
 import { recordAuditLog } from '../middleware/audit.middleware.js';
+import { EmailService } from '../services/email.service.js';
 import { ApiError } from '../utils/ApiError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 
@@ -236,6 +237,16 @@ export const CommunicationController = {
       ]
     });
 
+    await EmailService.sendSupportTicketNotification({
+      ticketCode: ticket.ticketCode,
+      requesterName: ticket.requesterName,
+      requesterEmail: ticket.requesterEmail,
+      category: ticket.category,
+      priority: ticket.priority,
+      subject: ticket.subject,
+      message: req.body.message
+    });
+
     res.status(201).json({ success: true, ticket });
   }),
 
@@ -262,6 +273,19 @@ export const CommunicationController = {
       ticket.status = 'in_progress';
     }
     await ticket.save();
+
+    if (!isAdmin && message && String(message).trim()) {
+      await EmailService.sendSupportTicketNotification({
+        ticketCode: ticket.ticketCode,
+        requesterName: req.user!.fullName,
+        requesterEmail: req.user!.email,
+        category: ticket.category,
+        priority: ticket.priority,
+        subject: ticket.subject,
+        message: String(message).trim(),
+        isReply: true
+      });
+    }
 
     if (isAdmin && ticket.user) {
       await NotificationModel.create({

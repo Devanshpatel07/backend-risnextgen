@@ -46,6 +46,14 @@ function sanitizeUser(user: Record<string, any>) {
   };
 }
 
+function buildVerificationChallenge() {
+  const verifyToken = generateRandomToken();
+  const otp = MfaService.generateEmailOtp();
+  const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+  const linkExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  return { verifyToken, otp, otpExpiresAt, linkExpiresAt };
+}
+
 export const AuthController = {
   register: asyncHandler(async (req: Request, res: Response) => {
     const settings = await SettingModel.findOne({ key: 'platform_settings' }).lean();
@@ -64,7 +72,7 @@ export const AuthController = {
     }
 
     const passwordHash = await bcrypt.hash(password, 12);
-    const verifyToken = generateRandomToken();
+    const { verifyToken, otp, otpExpiresAt, linkExpiresAt } = buildVerificationChallenge();
     const studentCode = `RIS-${new Date().getFullYear()}-${String(
       Math.floor(10000 + Math.random() * 90000)
     )}`;
@@ -79,11 +87,18 @@ export const AuthController = {
       studentCode,
       emailVerified: false,
       emailVerificationTokenHash: verifyToken.hash,
-      emailVerificationExpires: new Date(Date.now() + 24 * 60 * 60 * 1000)
+      emailVerificationExpires: linkExpiresAt,
+      emailVerificationOtpHash: otp.hash,
+      emailVerificationOtpExpires: otpExpiresAt
     });
 
     const verifyUrl = `${env.frontendUrl}/verify-email?token=${verifyToken.raw}`;
-    await EmailService.sendVerificationEmail(user.email, user.fullName, verifyUrl);
+    const emailDispatched = await EmailService.sendVerificationEmail(
+      user.email,
+      user.fullName,
+      verifyUrl,
+      otp.code
+    );
 
     await NotificationModel.create({
       recipient: user._id,
@@ -109,7 +124,10 @@ export const AuthController = {
 
     res.status(201).json({
       success: true,
-      message: 'Account created successfully. Check your email for the verification link.',
+      message: emailDispatched
+        ? 'Account created! A 6-digit verification OTP has been emailed to your inbox.'
+        : 'Account created! Complete verification once SMTP delivery is configured.',
+      emailDispatched,
       user: sanitizeUser(user.toObject()),
       accessToken
     });
@@ -384,9 +402,82 @@ export const AuthController = {
     user.emailVerified = true;
     user.emailVerificationTokenHash = undefined;
     user.emailVerificationExpires = undefined;
+    user.emailVerificationOtpHash = undefined;
+    user.emailVerificationOtpExpires = undefined;
     await user.save();
 
     res.json({ success: true, message: 'Email verified successfully. You can now access all features.' });
+  }),
+
+  verifyEmailOtp: asyncHandler(async (req: Request, res: Response) => {
+    const normalizedEmail = String(req.body.email || '').trim().toLowerCase();
+    const otpCode = String(req.body.otp || '').trim();
+    const user = await UserModel.findOne({ email: normalizedEmail }).select(
+      '+emailVerificationOtpHash +emailVerificationOtpExpires'
+    );
+
+    if (!user) {
+      throw new ApiError(400, 'Invalid email address or verification OTP.');
+    }
+    if (user.emailVerified) {
+      return res.json({
+        success: true,
+        message: 'Email is already verified.',
+        user: sanitizeUser(user.toObject())
+      });
+    }
+
+    const isOtpValid =
+      Boolean(user.emailVerificationOtpHash && user.emailVerificationOtpExpires) &&
+      user.emailVerificationOtpExpires!.getTime() > Date.now() &&
+      hashToken(otpCode) === user.emailVerificationOtpHash;
+
+    if (!isOtpValid) {
+      throw new ApiError(400, 'Invalid or expired 6-digit verification OTP.');
+    }
+
+    user.emailVerified = true;
+    user.emailVerificationTokenHash = undefined;
+    user.emailVerificationExpires = undefined;
+    user.emailVerificationOtpHash = undefined;
+    user.emailVerificationOtpExpires = undefined;
+    await user.save();
+
+    res.json({
+      success: true,
+      message: 'Email verified successfully via 6-digit OTP.',
+      user: sanitizeUser(user.toObject())
+    });
+  }),
+
+  sendVerificationOtp: asyncHandler(async (req: Request, res: Response) => {
+    const normalizedEmail = String(req.body.email || '').trim().toLowerCase();
+    const user = await UserModel.findOne({ email: normalizedEmail });
+
+    let emailDispatched = false;
+    if (user && !user.emailVerified) {
+      const { verifyToken, otp, otpExpiresAt, linkExpiresAt } = buildVerificationChallenge();
+      user.emailVerificationTokenHash = verifyToken.hash;
+      user.emailVerificationExpires = linkExpiresAt;
+      user.emailVerificationOtpHash = otp.hash;
+      user.emailVerificationOtpExpires = otpExpiresAt;
+      await user.save();
+
+      const verifyUrl = `${env.frontendUrl}/verify-email?token=${verifyToken.raw}`;
+      emailDispatched = await EmailService.sendVerificationEmail(
+        user.email,
+        user.fullName,
+        verifyUrl,
+        otp.code
+      );
+    }
+
+    res.json({
+      success: true,
+      emailDispatched,
+      message:
+        'If an unverified account exists for this email, a 6-digit verification OTP has been sent.'
+    });
   }),
 
   resendVerification: asyncHandler(async (req: Request, res: Response) => {
@@ -395,15 +486,28 @@ export const AuthController = {
     if (user.emailVerified) {
       return res.json({ success: true, message: 'Email is already verified.' });
     }
-    const verifyToken = generateRandomToken();
+    const { verifyToken, otp, otpExpiresAt, linkExpiresAt } = buildVerificationChallenge();
     user.emailVerificationTokenHash = verifyToken.hash;
-    user.emailVerificationExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    user.emailVerificationExpires = linkExpiresAt;
+    user.emailVerificationOtpHash = otp.hash;
+    user.emailVerificationOtpExpires = otpExpiresAt;
     await user.save();
 
     const verifyUrl = `${env.frontendUrl}/verify-email?token=${verifyToken.raw}`;
-    await EmailService.sendVerificationEmail(user.email, user.fullName, verifyUrl);
+    const emailDispatched = await EmailService.sendVerificationEmail(
+      user.email,
+      user.fullName,
+      verifyUrl,
+      otp.code
+    );
 
-    res.json({ success: true, message: 'Verification email resent.' });
+    res.json({
+      success: true,
+      emailDispatched,
+      message: emailDispatched
+        ? 'Verification OTP and link sent to your email.'
+        : 'Verification OTP generated. Configure SMTP credentials on the server for direct inbox delivery.'
+    });
   }),
 
   forgotPassword: asyncHandler(async (req: Request, res: Response) => {

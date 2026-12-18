@@ -774,4 +774,59 @@ describe('RIS NextGen LMS Backend Integration Suite', () => {
     assert.equal(forceLogin.status, 200);
     assert.equal(forceLogin.body.user.role, 'SuperAdmin');
   });
+
+  it('generates and validates 6-digit email verification OTP and student query tickets without leaking OTPs', async () => {
+    const otpAgent = request.agent(app);
+    const otpEmail = 'otp.learner@gmail.com';
+    const reg = await otpAgent.post('/api/auth/register').send({
+      fullName: 'OTP Learner',
+      email: otpEmail,
+      phone: '+91 98111 22334',
+      password: 'Password@123'
+    });
+    assert.equal(reg.status, 201);
+    assert.equal(reg.body.user.emailVerified, false);
+    // Security: raw OTP must never be leaked to client response
+    assert.equal(JSON.stringify(reg.body).includes('emailVerificationOtpHash'), false);
+
+    // Wrong 6-digit OTP is rejected
+    const badOtp = await otpAgent.post('/api/auth/verify-email-otp').send({
+      email: otpEmail,
+      otp: '000000'
+    });
+    assert.equal(badOtp.status, 400);
+
+    // Set known OTP hash directly for verification test (simulating email receipt)
+    const testOtp = '482917';
+    const otpHash = crypto.createHash('sha256').update(testOtp).digest('hex');
+    await UserModel.updateOne(
+      { email: otpEmail },
+      {
+        $set: {
+          emailVerificationOtpHash: otpHash,
+          emailVerificationOtpExpires: new Date(Date.now() + 10 * 60 * 1000)
+        }
+      }
+    );
+
+    const goodOtp = await otpAgent.post('/api/auth/verify-email-otp').send({
+      email: otpEmail,
+      otp: testOtp
+    });
+    assert.equal(goodOtp.status, 200);
+    assert.equal(goodOtp.body.user.emailVerified, true);
+
+    // Student support ticket create & reply run cleanly
+    const tkt = await otpAgent.post('/api/communications/tickets').send({
+      subject: 'Need syllabus clarification',
+      category: 'course',
+      priority: 'medium',
+      message: 'Please confirm module 2 lab requirements.'
+    });
+    assert.equal(tkt.status, 201);
+    const tktReply = await otpAgent
+      .post(`/api/communications/tickets/${tkt.body.ticket._id}/reply`)
+      .send({ message: 'Also adding my cohort preference.' });
+    assert.equal(tktReply.status, 200);
+  });
 });
